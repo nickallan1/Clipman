@@ -1771,6 +1771,17 @@ class ClipmanApplication(Gtk.Application):
             action = Gio.SimpleAction.new("sort-" + mode, None)
             action.connect("activate", lambda _action, _parameter, value=mode: self.set_sort(value))
             self.add_action(action)
+        # Radio-style actions for the View menu. A string state plus a matching
+        # target on each menu item makes GTK show radio menu items, so screen
+        # readers announce which history and which sort order is current.
+        view_section_action = Gio.SimpleAction.new_stateful("view-section", GLib.VariantType.new("s"), GLib.Variant.new_string(self.section))
+        view_section_action.connect("activate", lambda _action, parameter: self.switch_section(parameter.get_string()))
+        self.add_action(view_section_action)
+        self.action_objects["view-section"] = view_section_action
+        sort_mode_action = Gio.SimpleAction.new_stateful("sort-mode", GLib.VariantType.new("s"), GLib.Variant.new_string(self._current_sort_menu_mode()))
+        sort_mode_action.connect("activate", lambda _action, parameter: self.set_sort(parameter.get_string()))
+        self.add_action(sort_mode_action)
+        self.action_objects["sort-mode"] = sort_mode_action
         accelerators = {
             "app.import": ["<Control>i"], "app.export": ["<Control>e"],
             "app.new": ["<Control>n"],
@@ -1883,7 +1894,13 @@ class ClipmanApplication(Gtk.Application):
         self.groups_menu = Gio.Menu()
         self.actions_menu = Gio.Menu()
         self.quick_paste_menu = Gio.Menu()
-        view = Gio.Menu(); view.append("_Text History", "app.text"); view.append("_Links History", "app.links"); view.append("_Rich Text History", "app.rich"); view.append("File H_istory", "app.files"); view.append("Move tab l_eft", "app.move-tab-left"); view.append("Move tab ri_ght", "app.move-tab-right"); view.append("Go to T_op", "app.top"); view.append("Go to _Bottom", "app.bottom")
+        view = Gio.Menu()
+        for label, section, accel in (("_Text History", "text", "<Alt>t"), ("_Links History", "links", "<Alt>l"), ("_Rich Text History", "rich", "<Alt>r"), ("File H_istory", "files", "<Alt>i")):
+            item = Gio.MenuItem.new(label, None)
+            item.set_action_and_target_value("app.view-section", GLib.Variant.new_string(section))
+            item.set_attribute_value("accel", GLib.Variant.new_string(accel))
+            view.append_item(item)
+        view.append("Move tab l_eft", "app.move-tab-left"); view.append("Move tab ri_ght", "app.move-tab-right"); view.append("Go to T_op", "app.top"); view.append("Go to _Bottom", "app.bottom")
         self.sort_menu = Gio.Menu(); view.append_submenu("_Sort", self.sort_menu)
         options = Gio.Menu(); options.append("_Preferences", "app.preferences"); options.append("S_ecrets", "app.secrets"); options.append("_Open settings folder", "app.open-settings"); options.append("_Toggle monitoring", "app.toggle-monitoring")
         help_menu = Gio.Menu(); help_menu.append("Help for _Focused Control", "app.context-help"); help_menu.append("_Manual", "app.manual"); help_menu.append("_Check for Updates...", "app.check-updates"); help_menu.append("_Version History", "app.version-history"); help_menu.append("_Project page", "app.project"); help_menu.append("Con_tact", "app.contact"); help_menu.append("_Donate", "app.donate"); help_menu.append("Dia_gnostics", "app.diagnostics"); help_menu.append("_About Clipman", "app.about")
@@ -1937,7 +1954,28 @@ class ClipmanApplication(Gtk.Application):
             self._populate_text_actions()
             sort_items = (("_Manual Order", "manual"), ("_Newest First", "newest"), ("_Oldest First", "oldest"), ("_Text", "text"), ("_Group", "group"), ("_Device", "device"))
         for label, mode in sort_items:
-            self.sort_menu.append(label, "app.sort-" + mode)
+            item = Gio.MenuItem.new(label, None)
+            item.set_action_and_target_value("app.sort-mode", GLib.Variant.new_string(mode))
+            self.sort_menu.append_item(item)
+        self._sync_view_menu_state()
+
+    def _current_sort_menu_mode(self):
+        if getattr(self, "section", "text") == "files":
+            mode = self.preferences.values["file_sort_mode"]
+            if mode == "time":
+                return "newest" if self.preferences.values["file_sort_descending"] else "oldest"
+            return mode
+        return self.preferences.values["sort_mode"]
+
+    def _sync_view_menu_state(self):
+        actions = getattr(self, "action_objects", {})
+        section_action = actions.get("view-section")
+        if section_action is not None and section_action.get_state().get_string() != self.section:
+            section_action.set_state(GLib.Variant.new_string(self.section))
+        sort_action = actions.get("sort-mode")
+        current_sort = self._current_sort_menu_mode()
+        if sort_action is not None and sort_action.get_state().get_string() != current_sort:
+            sort_action.set_state(GLib.Variant.new_string(current_sort))
 
     def _populate_text_actions(self):
         for label, action in (
@@ -3127,6 +3165,7 @@ class ClipmanApplication(Gtk.Application):
         available = self._available_sections()
         if self.section not in available:
             self.section = "text"
+        self._sync_view_menu_state()
         self.updating_section_tabs = True
         try:
             previous = None

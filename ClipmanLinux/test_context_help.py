@@ -49,6 +49,29 @@ class ContextHelpTests(unittest.TestCase):
         self.assertIn('"toggle-monitoring": bool(self.preferences.values["monitor_clipboard"])', source)
         self.assertIn('options.append("_Toggle monitoring", "app.toggle-monitoring")', source)
 
+    def test_view_menu_radio_items_follow_section_and_sort(self):
+        from gi.repository import Gio
+        app = mock.Mock()
+        app.section = "text"
+        app.preferences.values = {"sort_mode": "newest", "file_sort_mode": "time", "file_sort_descending": False}
+        section_action = Gio.SimpleAction.new_stateful("view-section", GLib.VariantType.new("s"), GLib.Variant.new_string("text"))
+        sort_action = Gio.SimpleAction.new_stateful("sort-mode", GLib.VariantType.new("s"), GLib.Variant.new_string("manual"))
+        app.action_objects = {"view-section": section_action, "sort-mode": sort_action}
+        app._current_sort_menu_mode = lambda: clipman.ClipmanApplication._current_sort_menu_mode(app)
+        clipman.ClipmanApplication._sync_view_menu_state(app)
+        self.assertEqual(section_action.get_state().get_string(), "text")
+        self.assertEqual(sort_action.get_state().get_string(), "newest")
+        app.section = "files"
+        clipman.ClipmanApplication._sync_view_menu_state(app)
+        self.assertEqual(section_action.get_state().get_string(), "files")
+        self.assertEqual(sort_action.get_state().get_string(), "oldest")
+        app.preferences.values["file_sort_mode"] = "name"
+        clipman.ClipmanApplication._sync_view_menu_state(app)
+        self.assertEqual(sort_action.get_state().get_string(), "name")
+        source = pathlib.Path(clipman.__file__).read_text(encoding="utf-8")
+        self.assertIn('item.set_action_and_target_value("app.sort-mode", GLib.Variant.new_string(mode))', source)
+        self.assertIn('item.set_action_and_target_value("app.view-section", GLib.Variant.new_string(section))', source)
+
     def test_open_files_reveals_location_without_executing_content(self):
         app = mock.Mock()
         app.section = "files"
