@@ -34,6 +34,21 @@ class ContextHelpTests(unittest.TestCase):
         app.window.set_visible.assert_not_called()
         app.sounds.play.assert_called_once_with("skip")
 
+    def test_toggle_monitoring_menu_item_exposes_checked_state(self):
+        from gi.repository import Gio
+        app = mock.Mock()
+        app.preferences.values = {"monitor_clipboard": True}
+        action = Gio.SimpleAction.new_stateful("toggle-monitoring", None, GLib.Variant.new_boolean(True))
+        app.action_objects = {"toggle-monitoring": action}
+        app._sync_monitoring_action = lambda: clipman.ClipmanApplication._sync_monitoring_action(app)
+        clipman.ClipmanApplication._set_monitoring(app, False, True)
+        self.assertFalse(action.get_state().get_boolean())
+        clipman.ClipmanApplication._set_monitoring(app, True, True)
+        self.assertTrue(action.get_state().get_boolean())
+        source = pathlib.Path(clipman.__file__).read_text(encoding="utf-8")
+        self.assertIn('"toggle-monitoring": bool(self.preferences.values["monitor_clipboard"])', source)
+        self.assertIn('options.append("_Toggle monitoring", "app.toggle-monitoring")', source)
+
     def test_open_files_reveals_location_without_executing_content(self):
         app = mock.Mock()
         app.section = "files"

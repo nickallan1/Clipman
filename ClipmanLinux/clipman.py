@@ -1745,8 +1745,16 @@ class ClipmanApplication(Gtk.Application):
             "quit": lambda *_: self.quit(),
         }
         self.action_objects = {}
+        stateful_actions = {
+            # A boolean state makes GTK show this as a check menu item, so screen
+            # readers announce "checked" or "not checked" on the menu item itself.
+            "toggle-monitoring": bool(self.preferences.values["monitor_clipboard"]),
+        }
         for name, handler in actions.items():
-            action = Gio.SimpleAction.new(name, None)
+            if name in stateful_actions:
+                action = Gio.SimpleAction.new_stateful(name, None, GLib.Variant.new_boolean(stateful_actions[name]))
+            else:
+                action = Gio.SimpleAction.new(name, None)
             action.connect("activate", handler)
             self.add_action(action)
             self.action_objects[name] = action
@@ -5057,6 +5065,7 @@ class ClipmanApplication(Gtk.Application):
         if enabled != previous:
             self.clipmerge.reset()
         self.preferences.values["monitor_clipboard"] = enabled
+        self._sync_monitoring_action()
         if enabled and not previous:
             self.last_clipboard_text = None; self.last_clipboard_files = None; self.last_clipboard_signature = None
             self.last_file_clipboard_monotonic = 0.0
@@ -5066,6 +5075,11 @@ class ClipmanApplication(Gtk.Application):
         if announce:
             self.sounds.play("on" if enabled else "off")
             self.set_status("Clipboard monitoring on." if enabled else "Clipboard monitoring off.", True)
+
+    def _sync_monitoring_action(self):
+        action = getattr(self, "action_objects", {}).get("toggle-monitoring")
+        if action is not None:
+            action.set_state(GLib.Variant.new_boolean(bool(self.preferences.values["monitor_clipboard"])))
 
     def toggle_monitoring(self, *_args):
         self._set_monitoring(not self.preferences.values["monitor_clipboard"], True)
