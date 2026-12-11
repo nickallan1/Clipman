@@ -72,6 +72,34 @@ class ContextHelpTests(unittest.TestCase):
         self.assertIn('item.set_action_and_target_value("app.sort-mode", GLib.Variant.new_string(mode))', source)
         self.assertIn('item.set_action_and_target_value("app.view-section", GLib.Variant.new_string(section))', source)
 
+    def test_menu_bar_keyboard_navigation_like_windows(self):
+        from gi.repository import Gio
+        app = mock.Mock()
+        model = Gio.Menu()
+        for label in ("_File", "_Edit", "Grou_ps", "_Options"):
+            model.append_submenu(label, Gio.Menu())
+        app.top_menu_model = model
+        self.assertEqual(clipman.ClipmanApplication._menu_bar_mnemonic_index(app, Gdk.KEY_p), 2)
+        self.assertEqual(clipman.ClipmanApplication._menu_bar_mnemonic_index(app, Gdk.KEY_O), 3)
+        self.assertEqual(clipman.ClipmanApplication._menu_bar_mnemonic_index(app, Gdk.KEY_z), -1)
+        items = [mock.Mock() for _ in range(4)]
+        app._menu_bar_items.return_value = items
+        app._menu_bar_focused_index.return_value = 0
+        app._menu_bar_mnemonic_index = lambda keyval: clipman.ClipmanApplication._menu_bar_mnemonic_index(app, keyval)
+        press = lambda keyval, state=0: clipman.ClipmanApplication._menu_bar_key_pressed(app, keyval, Gdk.ModifierType(state))
+        self.assertTrue(press(Gdk.KEY_Left)); items[3].grab_focus.assert_called_once()
+        self.assertTrue(press(Gdk.KEY_Right)); items[1].grab_focus.assert_called_once()
+        self.assertTrue(press(Gdk.KEY_Down)); items[0].activate.assert_called_once()
+        self.assertTrue(press(Gdk.KEY_e)); items[1].activate.assert_called_once()
+        self.assertTrue(press(Gdk.KEY_Escape)); app._leave_menu_bar.assert_called_once()
+        self.assertFalse(press(Gdk.KEY_f, Gdk.ModifierType.ALT_MASK))
+        app._menu_bar_focused_index.return_value = -1
+        self.assertFalse(press(Gdk.KEY_Left))
+        app.bare_alt_pending = True
+        clipman.ClipmanApplication._key_released(app, None, Gdk.KEY_Alt_L, 0, Gdk.ModifierType(0))
+        app._enter_menu_bar.assert_called_once()
+        self.assertFalse(app.bare_alt_pending)
+
     def test_open_files_reveals_location_without_executing_content(self):
         app = mock.Mock()
         app.section = "files"
