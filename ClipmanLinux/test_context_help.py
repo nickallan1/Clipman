@@ -34,6 +34,72 @@ class ContextHelpTests(unittest.TestCase):
         app.window.set_visible.assert_not_called()
         app.sounds.play.assert_called_once_with("skip")
 
+    def test_toggle_monitoring_menu_item_exposes_checked_state(self):
+        from gi.repository import Gio
+        app = mock.Mock()
+        app.preferences.values = {"monitor_clipboard": True}
+        action = Gio.SimpleAction.new_stateful("toggle-monitoring", None, GLib.Variant.new_boolean(True))
+        app.action_objects = {"toggle-monitoring": action}
+        app._sync_monitoring_action = lambda: clipman.ClipmanApplication._sync_monitoring_action(app)
+        clipman.ClipmanApplication._set_monitoring(app, False, True)
+        self.assertFalse(action.get_state().get_boolean())
+        clipman.ClipmanApplication._set_monitoring(app, True, True)
+        self.assertTrue(action.get_state().get_boolean())
+        source = pathlib.Path(clipman.__file__).read_text(encoding="utf-8")
+        self.assertIn('"toggle-monitoring": bool(self.preferences.values["monitor_clipboard"])', source)
+        self.assertIn('options.append("_Toggle monitoring", "app.toggle-monitoring")', source)
+
+    def test_view_menu_radio_items_follow_section_and_sort(self):
+        from gi.repository import Gio
+        app = mock.Mock()
+        app.section = "text"
+        app.preferences.values = {"sort_mode": "newest", "file_sort_mode": "time", "file_sort_descending": False}
+        section_action = Gio.SimpleAction.new_stateful("view-section", GLib.VariantType.new("s"), GLib.Variant.new_string("text"))
+        sort_action = Gio.SimpleAction.new_stateful("sort-mode", GLib.VariantType.new("s"), GLib.Variant.new_string("manual"))
+        app.action_objects = {"view-section": section_action, "sort-mode": sort_action}
+        app._current_sort_menu_mode = lambda: clipman.ClipmanApplication._current_sort_menu_mode(app)
+        clipman.ClipmanApplication._sync_view_menu_state(app)
+        self.assertEqual(section_action.get_state().get_string(), "text")
+        self.assertEqual(sort_action.get_state().get_string(), "newest")
+        app.section = "files"
+        clipman.ClipmanApplication._sync_view_menu_state(app)
+        self.assertEqual(section_action.get_state().get_string(), "files")
+        self.assertEqual(sort_action.get_state().get_string(), "oldest")
+        app.preferences.values["file_sort_mode"] = "name"
+        clipman.ClipmanApplication._sync_view_menu_state(app)
+        self.assertEqual(sort_action.get_state().get_string(), "name")
+        source = pathlib.Path(clipman.__file__).read_text(encoding="utf-8")
+        self.assertIn('item.set_action_and_target_value("app.sort-mode", GLib.Variant.new_string(mode))', source)
+        self.assertIn('item.set_action_and_target_value("app.view-section", GLib.Variant.new_string(section))', source)
+
+    def test_menu_bar_keyboard_navigation_like_windows(self):
+        from gi.repository import Gio
+        app = mock.Mock()
+        model = Gio.Menu()
+        for label in ("_File", "_Edit", "Grou_ps", "_Options"):
+            model.append_submenu(label, Gio.Menu())
+        app.top_menu_model = model
+        self.assertEqual(clipman.ClipmanApplication._menu_bar_mnemonic_index(app, Gdk.KEY_p), 2)
+        self.assertEqual(clipman.ClipmanApplication._menu_bar_mnemonic_index(app, Gdk.KEY_O), 3)
+        self.assertEqual(clipman.ClipmanApplication._menu_bar_mnemonic_index(app, Gdk.KEY_z), -1)
+        items = [mock.Mock() for _ in range(4)]
+        app._menu_bar_items.return_value = items
+        app._menu_bar_focused_index.return_value = 0
+        app._menu_bar_mnemonic_index = lambda keyval: clipman.ClipmanApplication._menu_bar_mnemonic_index(app, keyval)
+        press = lambda keyval, state=0: clipman.ClipmanApplication._menu_bar_key_pressed(app, keyval, Gdk.ModifierType(state))
+        self.assertTrue(press(Gdk.KEY_Left)); items[3].grab_focus.assert_called_once()
+        self.assertTrue(press(Gdk.KEY_Right)); items[1].grab_focus.assert_called_once()
+        self.assertTrue(press(Gdk.KEY_Down)); items[0].activate.assert_called_once()
+        self.assertTrue(press(Gdk.KEY_e)); items[1].activate.assert_called_once()
+        self.assertTrue(press(Gdk.KEY_Escape)); app._leave_menu_bar.assert_called_once()
+        self.assertFalse(press(Gdk.KEY_f, Gdk.ModifierType.ALT_MASK))
+        app._menu_bar_focused_index.return_value = -1
+        self.assertFalse(press(Gdk.KEY_Left))
+        app.bare_alt_pending = True
+        clipman.ClipmanApplication._key_released(app, None, Gdk.KEY_Alt_L, 0, Gdk.ModifierType(0))
+        app._enter_menu_bar.assert_called_once()
+        self.assertFalse(app.bare_alt_pending)
+
     def test_open_files_reveals_location_without_executing_content(self):
         app = mock.Mock()
         app.section = "files"

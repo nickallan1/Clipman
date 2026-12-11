@@ -1745,8 +1745,16 @@ class ClipmanApplication(Gtk.Application):
             "quit": lambda *_: self.quit(),
         }
         self.action_objects = {}
+        stateful_actions = {
+            # A boolean state makes GTK show this as a check menu item, so screen
+            # readers announce "checked" or "not checked" on the menu item itself.
+            "toggle-monitoring": bool(self.preferences.values["monitor_clipboard"]),
+        }
         for name, handler in actions.items():
-            action = Gio.SimpleAction.new(name, None)
+            if name in stateful_actions:
+                action = Gio.SimpleAction.new_stateful(name, None, GLib.Variant.new_boolean(stateful_actions[name]))
+            else:
+                action = Gio.SimpleAction.new(name, None)
             action.connect("activate", handler)
             self.add_action(action)
             self.action_objects[name] = action
@@ -1763,6 +1771,17 @@ class ClipmanApplication(Gtk.Application):
             action = Gio.SimpleAction.new("sort-" + mode, None)
             action.connect("activate", lambda _action, _parameter, value=mode: self.set_sort(value))
             self.add_action(action)
+        # Radio-style actions for the View menu. A string state plus a matching
+        # target on each menu item makes GTK show radio menu items, so screen
+        # readers announce which history and which sort order is current.
+        view_section_action = Gio.SimpleAction.new_stateful("view-section", GLib.VariantType.new("s"), GLib.Variant.new_string(self.section))
+        view_section_action.connect("activate", lambda _action, parameter: self.switch_section(parameter.get_string()))
+        self.add_action(view_section_action)
+        self.action_objects["view-section"] = view_section_action
+        sort_mode_action = Gio.SimpleAction.new_stateful("sort-mode", GLib.VariantType.new("s"), GLib.Variant.new_string(self._current_sort_menu_mode()))
+        sort_mode_action.connect("activate", lambda _action, parameter: self.set_sort(parameter.get_string()))
+        self.add_action(sort_mode_action)
+        self.action_objects["sort-mode"] = sort_mode_action
         accelerators = {
             "app.import": ["<Control>i"], "app.export": ["<Control>e"],
             "app.new": ["<Control>n"],
@@ -1803,6 +1822,9 @@ class ClipmanApplication(Gtk.Application):
         self.window.set_child(root)
 
         self.menu_bar = Gtk.PopoverMenuBar.new_from_model(self._menu_model())
+        self.top_menu_model = self.menu_bar.get_menu_model()
+        self.menu_bar_return_focus = None
+        self.bare_alt_pending = False
         root.append(self.menu_bar)
 
         self.section_tabs = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
@@ -1875,7 +1897,13 @@ class ClipmanApplication(Gtk.Application):
         self.groups_menu = Gio.Menu()
         self.actions_menu = Gio.Menu()
         self.quick_paste_menu = Gio.Menu()
-        view = Gio.Menu(); view.append("_Text History", "app.text"); view.append("_Links History", "app.links"); view.append("_Rich Text History", "app.rich"); view.append("File H_istory", "app.files"); view.append("Move tab l_eft", "app.move-tab-left"); view.append("Move tab ri_ght", "app.move-tab-right"); view.append("Go to T_op", "app.top"); view.append("Go to _Bottom", "app.bottom")
+        view = Gio.Menu()
+        for label, section, accel in (("_Text History", "text", "<Alt>t"), ("_Links History", "links", "<Alt>l"), ("_Rich Text History", "rich", "<Alt>r"), ("File H_istory", "files", "<Alt>i")):
+            item = Gio.MenuItem.new(label, None)
+            item.set_action_and_target_value("app.view-section", GLib.Variant.new_string(section))
+            item.set_attribute_value("accel", GLib.Variant.new_string(accel))
+            view.append_item(item)
+        view.append("Move tab l_eft", "app.move-tab-left"); view.append("Move tab ri_ght", "app.move-tab-right"); view.append("Go to T_op", "app.top"); view.append("Go to _Bottom", "app.bottom")
         self.sort_menu = Gio.Menu(); view.append_submenu("_Sort", self.sort_menu)
         options = Gio.Menu(); options.append("_Preferences", "app.preferences"); options.append("S_ecrets", "app.secrets"); options.append("_Open settings folder", "app.open-settings"); options.append("_Toggle monitoring", "app.toggle-monitoring")
         help_menu = Gio.Menu(); help_menu.append("Help for _Focused Control", "app.context-help"); help_menu.append("_Manual", "app.manual"); help_menu.append("_Check for Updates...", "app.check-updates"); help_menu.append("_Version History", "app.version-history"); help_menu.append("_Project page", "app.project"); help_menu.append("Con_tact", "app.contact"); help_menu.append("_Donate", "app.donate"); help_menu.append("Dia_gnostics", "app.diagnostics"); help_menu.append("_About Clipman", "app.about")
@@ -1929,7 +1957,28 @@ class ClipmanApplication(Gtk.Application):
             self._populate_text_actions()
             sort_items = (("_Manual Order", "manual"), ("_Newest First", "newest"), ("_Oldest First", "oldest"), ("_Text", "text"), ("_Group", "group"), ("_Device", "device"))
         for label, mode in sort_items:
-            self.sort_menu.append(label, "app.sort-" + mode)
+            item = Gio.MenuItem.new(label, None)
+            item.set_action_and_target_value("app.sort-mode", GLib.Variant.new_string(mode))
+            self.sort_menu.append_item(item)
+        self._sync_view_menu_state()
+
+    def _current_sort_menu_mode(self):
+        if getattr(self, "section", "text") == "files":
+            mode = self.preferences.values["file_sort_mode"]
+            if mode == "time":
+                return "newest" if self.preferences.values["file_sort_descending"] else "oldest"
+            return mode
+        return self.preferences.values["sort_mode"]
+
+    def _sync_view_menu_state(self):
+        actions = getattr(self, "action_objects", {})
+        section_action = actions.get("view-section")
+        if section_action is not None and section_action.get_state().get_string() != self.section:
+            section_action.set_state(GLib.Variant.new_string(self.section))
+        sort_action = actions.get("sort-mode")
+        current_sort = self._current_sort_menu_mode()
+        if sort_action is not None and sort_action.get_state().get_string() != current_sort:
+            sort_action.set_state(GLib.Variant.new_string(current_sort))
 
     def _populate_text_actions(self):
         for label, action in (
@@ -2003,9 +2052,116 @@ class ClipmanApplication(Gtk.Application):
         controller = Gtk.EventControllerKey()
         controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         controller.connect("key-pressed", self._key_pressed)
+        controller.connect("key-released", self._key_released)
         self.window.add_controller(controller)
+        self.window.connect("notify::is-active", self._window_active_changed)
+
+    # Windows-style menu bar keyboard access. Pressing and releasing Alt on its
+    # own, or pressing F10, moves focus to the first menu name ("File") without
+    # opening it, so the screen reader announces the menu name. Left and Right
+    # move between menu names, Down, Enter or Space opens the focused menu, a
+    # menu's underlined letter opens that menu, and Escape, Alt, F10 or Tab
+    # returns focus to where it was. Alt plus a letter still opens menus as before.
+    def _menu_bar_items(self):
+        items = []
+        child = self.menu_bar.get_first_child() if getattr(self, "menu_bar", None) else None
+        while child is not None:
+            if child.get_css_name() == "item":
+                items.append(child)
+            child = child.get_next_sibling()
+        return items
+
+    def _menu_bar_focused_index(self):
+        focus = self.window.get_focus() if self.window else None
+        for index, item in enumerate(self._menu_bar_items()):
+            if focus is item or (focus is not None and focus.is_ancestor(item)):
+                return index
+        return -1
+
+    def _enter_menu_bar(self):
+        items = self._menu_bar_items()
+        if not items:
+            return False
+        focus = self.window.get_focus()
+        self.menu_bar_return_focus = focus if focus is not None and not focus.is_ancestor(self.menu_bar) else None
+        for item in items:
+            if not item.get_focusable():
+                item.set_focusable(True)
+        items[0].grab_focus()
+        return True
+
+    def _leave_menu_bar(self):
+        target = self.menu_bar_return_focus
+        self.menu_bar_return_focus = None
+        if target is not None and target.get_root() is self.window and target.get_mapped() and target.grab_focus():
+            return
+        self.focus_history()
+
+    def _menu_bar_mnemonic_index(self, keyval):
+        character = chr(Gdk.keyval_to_unicode(Gdk.keyval_to_lower(keyval)) or 0)
+        if not character.strip():
+            return -1
+        model = getattr(self, "top_menu_model", None)
+        if model is None:
+            return -1
+        for index in range(model.get_n_items()):
+            label = model.get_item_attribute_value(index, "label", GLib.VariantType.new("s"))
+            text = label.get_string() if label else ""
+            position = text.replace("__", "").find("_")
+            if position >= 0 and text.replace("__", "")[position + 1:position + 2].lower() == character:
+                return index
+        return -1
+
+    def _menu_bar_key_pressed(self, keyval, state):
+        index = self._menu_bar_focused_index()
+        if index < 0:
+            return False
+        items = self._menu_bar_items()
+        modifiers = state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SUPER_MASK)
+        if modifiers:
+            return False
+        if keyval in (Gdk.KEY_Left, Gdk.KEY_KP_Left):
+            items[(index - 1) % len(items)].grab_focus(); return True
+        if keyval in (Gdk.KEY_Right, Gdk.KEY_KP_Right):
+            items[(index + 1) % len(items)].grab_focus(); return True
+        if keyval in (Gdk.KEY_Home, Gdk.KEY_KP_Home):
+            items[0].grab_focus(); return True
+        if keyval in (Gdk.KEY_End, Gdk.KEY_KP_End):
+            items[-1].grab_focus(); return True
+        if keyval in (Gdk.KEY_Down, Gdk.KEY_KP_Down, Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+            items[index].activate(); return True
+        if keyval in (Gdk.KEY_Escape, Gdk.KEY_F10, Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_Up, Gdk.KEY_KP_Up):
+            if keyval in (Gdk.KEY_Up, Gdk.KEY_KP_Up):
+                return True
+            self._leave_menu_bar(); return True
+        mnemonic = self._menu_bar_mnemonic_index(keyval)
+        if 0 <= mnemonic < len(items):
+            items[mnemonic].grab_focus(); items[mnemonic].activate(); return True
+        return True
+
+    def _key_released(self, _controller, keyval, _keycode, state):
+        if keyval in (Gdk.KEY_Alt_L, Gdk.KEY_Alt_R) and self.bare_alt_pending:
+            self.bare_alt_pending = False
+            if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.SUPER_MASK):
+                return
+            if self._menu_bar_focused_index() >= 0:
+                self._leave_menu_bar()
+            else:
+                self._enter_menu_bar()
+
+    def _window_active_changed(self, *_args):
+        self.bare_alt_pending = False
 
     def _key_pressed(self, _controller, keyval, _keycode, state):
+        if keyval in (Gdk.KEY_Alt_L, Gdk.KEY_Alt_R):
+            self.bare_alt_pending = not state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.SUPER_MASK)
+            return False
+        self.bare_alt_pending = False
+        if self._menu_bar_key_pressed(keyval, state):
+            return True
+        if keyval == Gdk.KEY_F10 and not state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.SUPER_MASK):
+            self._enter_menu_bar()
+            return True
         if keyval in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab) and state & Gdk.ModifierType.CONTROL_MASK:
             self.cycle_section(-1 if state & Gdk.ModifierType.SHIFT_MASK else 1)
             return True
@@ -3119,6 +3275,7 @@ class ClipmanApplication(Gtk.Application):
         available = self._available_sections()
         if self.section not in available:
             self.section = "text"
+        self._sync_view_menu_state()
         self.updating_section_tabs = True
         try:
             previous = None
@@ -5057,6 +5214,7 @@ class ClipmanApplication(Gtk.Application):
         if enabled != previous:
             self.clipmerge.reset()
         self.preferences.values["monitor_clipboard"] = enabled
+        self._sync_monitoring_action()
         if enabled and not previous:
             self.last_clipboard_text = None; self.last_clipboard_files = None; self.last_clipboard_signature = None
             self.last_file_clipboard_monotonic = 0.0
@@ -5066,6 +5224,11 @@ class ClipmanApplication(Gtk.Application):
         if announce:
             self.sounds.play("on" if enabled else "off")
             self.set_status("Clipboard monitoring on." if enabled else "Clipboard monitoring off.", True)
+
+    def _sync_monitoring_action(self):
+        action = getattr(self, "action_objects", {}).get("toggle-monitoring")
+        if action is not None:
+            action.set_state(GLib.Variant.new_boolean(bool(self.preferences.values["monitor_clipboard"])))
 
     def toggle_monitoring(self, *_args):
         self._set_monitoring(not self.preferences.values["monitor_clipboard"], True)
